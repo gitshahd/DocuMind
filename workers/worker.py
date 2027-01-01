@@ -6,7 +6,9 @@ import argparse
 import redis
 from redis.exceptions import ResponseError
 
+from workers.retry import handle_failure
 from workers.heartbeat import WorkerHeartbeat
+from workers.failure_simulator import simulate_failure
 
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
@@ -110,6 +112,7 @@ def handle_task(client, message_id, task_data, worker_id):
     print(f"{worker_id} received task {task_id}")
 
     try:
+        simulate_failure(worker_id, task_data)
         result = process_task(task_data)
 
         published = publish_result_once(
@@ -127,7 +130,13 @@ def handle_task(client, message_id, task_data, worker_id):
 
     except Exception as error:
         print(f"{worker_id} failed task {task_id}: {error}")
-        # Leave the message pending for recovery.
+
+        handle_failure(
+            client,
+            message_id,
+            task_data,
+            error
+        )
 
 
 def recover_pending_tasks(client, worker_id):
