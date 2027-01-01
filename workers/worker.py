@@ -1,4 +1,3 @@
-
 import os
 import json
 import time
@@ -6,6 +5,8 @@ import argparse
 
 import redis
 from redis.exceptions import ResponseError
+
+from workers.heartbeat import WorkerHeartbeat
 
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
@@ -149,29 +150,42 @@ def recover_pending_tasks(client, worker_id):
         print(f"Recovery error: {error}")
 
 
+
 def run_worker(worker_id):
     client = connect_redis()
     create_consumer_group(client)
 
+    heartbeat = WorkerHeartbeat(client, worker_id)
+    heartbeat.start()
+
     print(f"{worker_id} is running and waiting for tasks...")
 
-    while True:
+    try:
+        while True:
+            recover_pending_tasks(client, worker_id)
 
-        # First, look for abandoned tasks.
-        recover_pending_tasks(client, worker_id)
+            messages = client.xreadgroup(
+                groupname=CONSUMER_GROUP,
+                consumername=worker_id,
+                streams={TASK_STREAM: ">"},
+                count=1,
+                block=5000
+            )
 
-        # Then wait for new tasks.
-        messages = client.xreadgroup(
-            groupname=CONSUMER_GROUP,
-            consumername=worker_id,
-            streams={TASK_STREAM: ">"},
-            count=1,
-            block=5000
-        )
+            for stream_name, tasks in messages:
+                for message_id, task_data in tasks:
+                    handle_task(
+                        client,
+                        message_id,
+                        task_data,
+                        worker_id
+                    )
 
-        for stream_name, tasks in messages:
-            for message_id, task_data in tasks:
-                handle_task(client, message_id, task_data, worker_id)
+    except KeyboardInterrupt:
+        print(f"{worker_id} is shutting down...")
+
+    finally:
+        heartbeat.stop()
 
 
 if __name__ == "__main__":
