@@ -25,10 +25,14 @@ def connect_redis():
     client = redis.Redis(
         host=REDIS_HOST,
         port=REDIS_PORT,
-        decode_responses=True
+        decode_responses=True,
+        socket_connect_timeout=5,
+        socket_timeout=10
     )
+
     client.ping()
     print("Connected to Redis successfully!")
+
     return client
 
 
@@ -173,13 +177,23 @@ def run_worker(worker_id):
         while True:
             recover_pending_tasks(client, worker_id)
 
-            messages = client.xreadgroup(
-                groupname=CONSUMER_GROUP,
-                consumername=worker_id,
-                streams={TASK_STREAM: ">"},
-                count=1,
-                block=5000
-            )
+            try:
+                messages = client.xreadgroup(
+                    groupname=CONSUMER_GROUP,
+                    consumername=worker_id,
+                    streams={TASK_STREAM: ">"},
+                    count=1,
+                    block=5000
+                )
+
+            except redis.exceptions.TimeoutError:
+                print(f"{worker_id}: Redis read timed out. Retrying...")
+                continue
+
+            except redis.exceptions.ConnectionError as error:
+                print(f"{worker_id}: Redis connection error: {error}")
+                time.sleep(2)
+                continue
 
             for stream_name, tasks in messages:
                 for message_id, task_data in tasks:
